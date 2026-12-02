@@ -36,6 +36,69 @@ def test_authorized_write_has_no_marker_and_digest() -> None:
     assert len(result.content_sha256) == 64
 
 
+def test_authorize_edit_applies_same_gates_and_digest() -> None:
+    guard = WriteGuard(settings(enabled=True, allowlist=frozenset({"chat:abc"})))
+    result = guard.authorize_edit(
+        target="chat:abc", message_id="1700000000000", content=" fixed ", confirm=True
+    )
+    assert result.content == "fixed"
+    assert len(result.content_sha256) == 64
+    with pytest.raises(WriteRejectedError, match="confirm=true"):
+        guard.authorize_edit(
+            target="chat:abc", message_id="1700000000000", content="fixed", confirm=False
+        )
+    with pytest.raises(WriteRejectedError, match="cannot be empty"):
+        guard.authorize_edit(
+            target="chat:abc", message_id="1700000000000", content=" ", confirm=True
+        )
+    with pytest.raises(WriteRejectedError, match="4,000"):
+        guard.authorize_edit(
+            target="chat:abc", message_id="1700000000000", content="x" * 4_001, confirm=True
+        )
+
+
+def test_authorize_delete_applies_all_gates() -> None:
+    disabled = WriteGuard(settings(enabled=False, allowlist=frozenset({"chat:abc"})))
+    with pytest.raises(WriteRejectedError, match="disabled"):
+        disabled.authorize_delete(target="chat:abc", message_id="1", confirm=True)
+    guard = WriteGuard(settings(enabled=True, allowlist=frozenset({"chat:abc"})))
+    with pytest.raises(WriteRejectedError, match="not allowlisted"):
+        guard.authorize_delete(target="chat:abcd", message_id="1", confirm=True)
+    with pytest.raises(WriteRejectedError, match="confirm=true"):
+        guard.authorize_delete(target="chat:abc", message_id="1", confirm=False)
+    result = guard.authorize_delete(target="chat:abc", message_id="1700000000000", confirm=True)
+    assert result.target == "chat:abc"
+    assert result.message_id == "1700000000000"
+
+
+def test_authorize_reaction_applies_all_gates() -> None:
+    guard = WriteGuard(settings(enabled=True, allowlist=frozenset({"chat:abc"})))
+    with pytest.raises(WriteRejectedError, match="not allowlisted"):
+        guard.authorize_reaction(
+            target="chat:abcd",
+            message_id="1",
+            reaction_key="like",
+            remove=False,
+            confirm=True,
+        )
+    with pytest.raises(WriteRejectedError, match="confirm=true"):
+        guard.authorize_reaction(
+            target="chat:abc",
+            message_id="1",
+            reaction_key="like",
+            remove=False,
+            confirm=False,
+        )
+    result = guard.authorize_reaction(
+        target="chat:abc",
+        message_id="1700000000000",
+        reaction_key="like",
+        remove=True,
+        confirm=True,
+    )
+    assert result.message_id == "1700000000000"
+
+
 def read_state_settings(*, enabled: bool, allowlist: frozenset[str]) -> Settings:
     return Settings(
         read_state_writes_enabled=enabled,

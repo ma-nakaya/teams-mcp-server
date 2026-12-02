@@ -58,6 +58,19 @@ An explicit `through_message_id` must be a decimal identifier of at most 32 digi
 
 Text-send tools are non-idempotent. After a timeout or ambiguous response, read the destination before any retry. All sends require `TEAMS_WRITES_ENABLED=true`, an exact target in `TEAMS_WRITE_ALLOWLIST`, and individual confirmation. Writes are disabled by default. No agent marker is prepended to text sends or attachment descriptions. Text bodies are HTML-escaped, then Markdown links become anchors and newlines become `<br>` before delivery as RichText/Html.
 
+## Message modification tools
+
+| Tool | Parameters and bounds | Required guards |
+|---|---|---|
+| `edit_chat_message` | `chat_id`, `message_id`, non-empty `content` up to 4,000 characters after trimming; `confirm`: default false | Enable writes, allowlist the exact chat target, and pass `confirm: true`. |
+| `delete_chat_message` | `chat_id`, `message_id`; `confirm`: default false | Enable writes, allowlist the exact chat target, and pass `confirm: true`. |
+| `edit_channel_message` | `team_id`, `channel_id`, `message_id`, non-empty `content` up to 4,000 characters after trimming; optional `root_message_id` for replies; `confirm`: default false | Enable writes, allowlist the exact channel target, and pass `confirm: true`. |
+| `delete_channel_message` | `team_id`, `channel_id`, `message_id`; optional `root_message_id` for replies; `confirm`: default false | Enable writes, allowlist the exact channel target, and pass `confirm: true`. |
+| `react_to_chat_message` | `chat_id`, `message_id`, `reaction`; `remove`: default false; `confirm`: default false | Enable writes, allowlist the exact chat target, and pass `confirm: true`. |
+| `react_to_channel_message` | `team_id`, `channel_id`, `message_id`, `reaction`; optional `root_message_id` for replies; `remove`: default false; `confirm`: default false | Enable writes, allowlist the exact channel target, and pass `confirm: true`. |
+
+Edits and deletes apply only to messages the authenticated user sent. The service fetches the target first and rejects other people's messages (`not_own_message`), missing messages (`message_not_found`), and already-deleted messages (`message_deleted`) before writing. Deletes are irreversible. Edit bodies go through the same HTML formatting as sends. `reaction` accepts a standard name (`like`, `heart`, `laugh`, `surprised`, `sad`, `angry`), its emoji character, or a Teams emoji ID such as `1f525_fire`; a bare emoji name without the unicode prefix is rejected. Reactions may target any message and are idempotent; `remove: true` removes the caller's own reaction. Audit logs record only the target, message ID, and action (plus length and SHA-256 for edits), never the body or tokens.
+
 ## Experimental self-chat PDF attachments
 
 `send_chat_file(chat_id, file_path, request_id, confirm=false)` supports only the authenticated user's self chat, `48:notes`. Check `teams_auth_status`, resolve the current self chat, and obtain explicit authorization for the exact file and destination. The path refers to the MCP server's machine. It must identify a regular local `.pdf` file using an absolute path. Network paths, symbolic links, reparse points, empty files, and invalid PDF signatures are rejected. The file must fit the smaller of 10 MiB and `TEAMS_MAX_RESPONSE_BYTES`. Filenames must fit 240 characters and 255 UTF-8 bytes; control characters and invalid Unicode are rejected.

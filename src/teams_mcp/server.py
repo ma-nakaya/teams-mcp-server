@@ -290,6 +290,131 @@ async def reply_channel_thread(
     )
 
 
+@mcp.tool(annotations=WRITE)
+async def edit_chat_message(
+    chat_id: str,
+    message_id: str,
+    content: str,
+    confirm: bool = False,
+) -> dict[str, object]:
+    """自分の送信メッセージの本文を書き換えます。confirm=trueが必須です。
+
+    編集できるのは自分が送信したメッセージだけです。message_id は read_chat が
+    返す id を渡します。本文は送信時と同じ形式に整形されます。
+    """
+    return await service.edit_chat_message(chat_id, message_id, content, confirm=confirm)
+
+
+@mcp.tool(annotations=WRITE)
+async def delete_chat_message(
+    chat_id: str,
+    message_id: str,
+    confirm: bool = False,
+) -> dict[str, object]:
+    """自分の送信メッセージを削除します。confirm=trueが必須です。
+
+    削除は取り消せません。削除できるのは自分が送信したメッセージだけです。
+    message_id は read_chat が返す id を渡します。
+    """
+    return await service.delete_chat_message(chat_id, message_id, confirm=confirm)
+
+
+@mcp.tool(annotations=WRITE)
+async def edit_channel_message(
+    team_id: str,
+    channel_id: str,
+    message_id: str,
+    content: str,
+    root_message_id: str | None = None,
+    confirm: bool = False,
+) -> dict[str, object]:
+    """チャネルで自分の送信メッセージの本文を書き換えます。confirm=trueが必須です。
+
+    編集できるのは自分が送信したメッセージだけです。返信を編集する場合は
+    root_message_id に親投稿の id も渡します。本文は送信時と同じ形式に整形されます。
+    """
+    return await service.edit_channel_message(
+        team_id,
+        channel_id,
+        message_id,
+        content,
+        confirm=confirm,
+        root_message_id=root_message_id,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+async def delete_channel_message(
+    team_id: str,
+    channel_id: str,
+    message_id: str,
+    root_message_id: str | None = None,
+    confirm: bool = False,
+) -> dict[str, object]:
+    """チャネルで自分の送信メッセージを削除します。confirm=trueが必須です。
+
+    削除は取り消せません。削除できるのは自分が送信したメッセージだけです。
+    返信を削除する場合は root_message_id に親投稿の id も渡します。
+    """
+    return await service.delete_channel_message(
+        team_id,
+        channel_id,
+        message_id,
+        confirm=confirm,
+        root_message_id=root_message_id,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+async def react_to_chat_message(
+    chat_id: str,
+    message_id: str,
+    reaction: str,
+    remove: bool = False,
+    confirm: bool = False,
+) -> dict[str, object]:
+    """チャットのメッセージに自分のリアクションを付けます。confirm=trueが必須です。
+
+    reaction は標準名(like、heart、laugh、surprised、sad、angry)、その絵文字、
+    または Teams の絵文字 ID(例: 1f525_fire)を渡します。remove=true で外します。
+    他人のメッセージにも付けられます。
+    """
+    return await service.react_to_chat_message(
+        chat_id,
+        message_id,
+        reaction,
+        remove=remove,
+        confirm=confirm,
+    )
+
+
+@mcp.tool(annotations=WRITE)
+async def react_to_channel_message(
+    team_id: str,
+    channel_id: str,
+    message_id: str,
+    reaction: str,
+    root_message_id: str | None = None,
+    remove: bool = False,
+    confirm: bool = False,
+) -> dict[str, object]:
+    """チャネルのメッセージに自分のリアクションを付けます。confirm=trueが必須です。
+
+    reaction は標準名(like、heart、laugh、surprised、sad、angry)、その絵文字、
+    または Teams の絵文字 ID(例: 1f525_fire)を渡します。remove=true で外します。
+    返信へのリアクションでは root_message_id に親投稿の id も渡します。
+    """
+    return await service.react_to_channel_message(
+        team_id,
+        channel_id,
+        message_id,
+        reaction,
+        remove=remove,
+        confirm=confirm,
+        root_message_id=root_message_id,
+    )
+
+
 def main() -> None:
     configure_logging(settings.log_level)
     settings.validate()

@@ -32,6 +32,7 @@ Reading content never marks it read. Do not infer Activity feed, mention, badge,
 - Draft or polish text without calling a send tool when the user asks only for wording, omits the destination, or leaves the target ambiguous.
 - Call `mark_chat_read` or `mark_channel_read` only after an explicit mark-read request. Re-resolve and inspect the target, choose exactly one verified boundary, and pass `confirm: true`.
 - Call a send tool only for an explicit send, post, or reply request with a verified destination and final content. Pass `confirm: true` for that one call.
+- Call an edit, delete, or reaction tool only for an explicit request naming the exact message. Edits and deletes work only on the user's own messages; deletes are irreversible, so re-read the target message and show it before deleting. Reactions accept a standard name (`like`, `heart`, `laugh`, `surprised`, `sad`, `angry`), its emoji, or a Teams emoji ID such as `1f525_fire`. Pass `confirm: true` for that one call.
 - Show the complete destination list and final content before multiple state changes or sends, then obtain confirmation.
 - Respect server-side enablement and allowlists. Stop when the server rejects a target; do not work around the guard.
 

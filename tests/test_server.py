@@ -27,6 +27,12 @@ async def test_expected_mcp_tools_are_registered() -> None:
         "send_chat_file",
         "send_channel_post",
         "reply_channel_thread",
+        "edit_chat_message",
+        "delete_chat_message",
+        "edit_channel_message",
+        "delete_channel_message",
+        "react_to_chat_message",
+        "react_to_channel_message",
     } <= names
     by_name = {tool.name: tool for tool in tools}
     assert by_name["read_chat"].annotations is not None
@@ -35,6 +41,28 @@ async def test_expected_mcp_tools_are_registered() -> None:
     assert by_name["search_messages"].annotations.readOnlyHint is True
     assert by_name["send_chat_message"].annotations is not None
     assert by_name["send_chat_message"].annotations.destructiveHint is True
+    for name in (
+        "edit_chat_message",
+        "delete_chat_message",
+        "edit_channel_message",
+        "delete_channel_message",
+        "react_to_chat_message",
+        "react_to_channel_message",
+    ):
+        assert by_name[name].annotations is not None
+        assert by_name[name].annotations.readOnlyHint is False
+        assert by_name[name].annotations.destructiveHint is True
+        assert by_name[name].inputSchema["properties"]["confirm"]["default"] is False
+    assert set(by_name["edit_chat_message"].inputSchema["required"]) == {
+        "chat_id",
+        "message_id",
+        "content",
+    }
+    assert set(by_name["delete_channel_message"].inputSchema["required"]) == {
+        "team_id",
+        "channel_id",
+        "message_id",
+    }
     assert by_name["mark_chat_read"].annotations is not None
     assert by_name["mark_chat_read"].annotations.readOnlyHint is False
     assert by_name["mark_chat_read"].annotations.destructiveHint is True

@@ -1,16 +1,56 @@
 from __future__ import annotations
 
+import base64
+import json
+import time
 from typing import Any
 
 import pytest
 
 from teams_mcp.config import Settings
-from teams_mcp.errors import TeamsMcpError
+from teams_mcp.errors import TeamsMcpError, WriteRejectedError
+from teams_mcp.models import CredentialBundle
 from teams_mcp.service import TeamsService
+
+SELF_UUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+OTHER_UUID = "87654321-4321-4321-4321-cba987654321"
+
+
+def _synthetic_token() -> str:
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"skypeid": f"orgid:{SELF_UUID}"}).encode()
+    ).decode()
+    return f"synthetic-header.{payload.rstrip('=')}.synthetic-signature"
+
+
+def _raw_message(message_id: str, sender_uuid: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": message_id,
+        "from": (
+            f"https://apac.ng.msg.teams.microsoft.com/v1/users/ME/contacts/8:orgid:{sender_uuid}"
+        ),
+        "messagetype": "RichText/Html",
+        "content": "<p>body</p>",
+        "composetime": "1",
+        **extra,
+    }
 
 
 class FakeAuth:
     settings = Settings()
+
+    def __init__(self) -> None:
+        self.bundle = CredentialBundle(
+            refresh_token="refresh",
+            client_id="client",
+            tenant_id="tenant",
+            skype_token=_synthetic_token(),
+            skype_expires_at=time.time() + 3600,
+            region="apac",
+        )
+
+    async def get_bundle(self) -> CredentialBundle:
+        return self.bundle
 
     async def ensure_status(self) -> dict[str, object]:
         return {"authenticated": True, "usable": True}
@@ -20,6 +60,32 @@ class FakeApi:
     def __init__(self) -> None:
         self.read_state_writes: list[tuple[str, str, int]] = []
         self.search_calls: list[tuple[str, int, int]] = []
+        self.findable: dict[tuple[str, str], dict[str, Any]] = {}
+        self.updates: list[tuple[str, str, str]] = []
+        self.deletes: list[tuple[str, str]] = []
+        self.reactions: list[tuple[str, str, str, bool]] = []
+
+    async def find_message(self, conversation_id: str, message_id: str) -> dict[str, Any] | None:
+        return self.findable.get((conversation_id, message_id))
+
+    async def update_message(self, conversation_id: str, message_id: str, content: str) -> object:
+        self.updates.append((conversation_id, message_id, content))
+        return {"edittime": "2026-12-03T00:00:00.000Z"}
+
+    async def delete_message(self, conversation_id: str, message_id: str) -> object:
+        self.deletes.append((conversation_id, message_id))
+        return None
+
+    async def set_message_reaction(
+        self,
+        conversation_id: str,
+        message_id: str,
+        reaction_key: str,
+        *,
+        remove: bool = False,
+    ) -> object:
+        self.reactions.append((conversation_id, message_id, reaction_key, remove))
+        return None
 
     async def list_conversations(self, page_size: int = 500) -> list[dict[str, Any]]:
         del page_size
@@ -359,3 +425,134 @@ async def test_reads_transcript_and_keeps_ai_recap_separate() -> None:
         }
     ]
     assert result["ai_recap"]["status"] == "not_implemented"  # type: ignore[index]
+
+
+def write_settings(*targets: str) -> Settings:
+    return Settings(writes_enabled=True, write_allowlist=frozenset(targets))
+
+
+def write_service(api: FakeApi, *targets: str) -> TeamsService:
+    return TeamsService(FakeAuth(), api, write_settings(*targets))  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_edits_own_chat_message() -> None:
+    api = FakeApi()
+    api.findable[("19:direct", "100")] = _raw_message("100", SELF_UUID)
+    subject = write_service(api, "chat:19:direct")
+    result = await subject.edit_chat_message("19:direct", "100", " fixed ", confirm=True)
+    assert result["status"] == "edited"
+    assert result["message_id"] == "100"
+    assert api.updates == [("19:direct", "100", "fixed")]
+
+
+@pytest.mark.asyncio
+async def test_edit_rejects_other_users_message_before_writing() -> None:
+    api = FakeApi()
+    api.findable[("19:direct", "100")] = _raw_message("100", OTHER_UUID)
+    subject = write_service(api, "chat:19:direct")
+    with pytest.raises(TeamsMcpError, match="Only messages you sent") as excinfo:
+        await subject.edit_chat_message("19:direct", "100", "fixed", confirm=True)
+    assert excinfo.value.code == "not_own_message"
+    assert api.updates == []
+
+
+@pytest.mark.asyncio
+async def test_edit_missing_message_reports_not_found() -> None:
+    api = FakeApi()
+    subject = write_service(api, "chat:19:direct")
+    with pytest.raises(TeamsMcpError, match="not found") as excinfo:
+        await subject.edit_chat_message("19:direct", "404", "fixed", confirm=True)
+    assert excinfo.value.code == "message_not_found"
+    assert api.updates == []
+
+
+@pytest.mark.asyncio
+async def test_deletes_own_chat_message() -> None:
+    api = FakeApi()
+    api.findable[("19:direct", "100")] = _raw_message("100", SELF_UUID)
+    subject = write_service(api, "chat:19:direct")
+    result = await subject.delete_chat_message("19:direct", "100", confirm=True)
+    assert result["status"] == "deleted"
+    assert api.deletes == [("19:direct", "100")]
+
+
+@pytest.mark.asyncio
+async def test_delete_rejects_other_users_and_already_deleted() -> None:
+    api = FakeApi()
+    api.findable[("19:direct", "100")] = _raw_message("100", OTHER_UUID)
+    api.findable[("19:direct", "101")] = _raw_message(
+        "101", SELF_UUID, properties={"deletetime": "1700000000000"}
+    )
+    subject = write_service(api, "chat:19:direct")
+    with pytest.raises(TeamsMcpError, match="Only messages you sent"):
+        await subject.delete_chat_message("19:direct", "100", confirm=True)
+    with pytest.raises(TeamsMcpError, match="already been deleted") as excinfo:
+        await subject.delete_chat_message("19:direct", "101", confirm=True)
+    assert excinfo.value.code == "message_deleted"
+    assert api.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_message_writes_require_allowlist_and_confirmation() -> None:
+    api = FakeApi()
+    api.findable[("19:direct", "100")] = _raw_message("100", SELF_UUID)
+    subject = write_service(api, "chat:19:direct")
+    with pytest.raises(WriteRejectedError, match="confirm=true"):
+        await subject.delete_chat_message("19:direct", "100", confirm=False)
+    with pytest.raises(WriteRejectedError, match="not allowlisted"):
+        await subject.edit_chat_message("19:other", "100", "fixed", confirm=True)
+    assert api.updates == []
+    assert api.deletes == []
+
+
+@pytest.mark.asyncio
+async def test_reaction_add_and_remove_resolve_keys() -> None:
+    api = FakeApi()
+    subject = write_service(api, "chat:19:direct")
+    added = await subject.react_to_chat_message("19:direct", "100", "👍", confirm=True)
+    assert added["status"] == "reaction_added"
+    assert added["reaction"] == "like"
+    removed = await subject.react_to_chat_message(
+        "19:direct", "100", "heart", remove=True, confirm=True
+    )
+    assert removed["status"] == "reaction_removed"
+    assert api.reactions == [
+        ("19:direct", "100", "like", False),
+        ("19:direct", "100", "heart", True),
+    ]
+    with pytest.raises(ValueError, match="reaction must be"):
+        await subject.react_to_chat_message("19:direct", "100", "horse", confirm=True)
+
+
+@pytest.mark.asyncio
+async def test_channel_edit_and_delete_use_thread_conversation_for_replies() -> None:
+    api = FakeApi()
+    thread_id = "channel-1;messageid=root-1"
+    api.findable[(thread_id, "200")] = _raw_message("200", SELF_UUID)
+    api.findable[("channel-1", "root-1")] = _raw_message("root-1", SELF_UUID)
+    subject = write_service(api, "channel:team-1/channel-1")
+    edited = await subject.edit_channel_message(
+        "team-1", "channel-1", "200", "fixed", confirm=True, root_message_id="root-1"
+    )
+    assert edited["status"] == "edited"
+    assert api.updates == [(thread_id, "200", "fixed")]
+    deleted = await subject.delete_channel_message("team-1", "channel-1", "root-1", confirm=True)
+    assert deleted["status"] == "deleted"
+    assert api.deletes == [("channel-1", "root-1")]
+
+
+@pytest.mark.asyncio
+async def test_channel_reaction_targets_thread_conversation() -> None:
+    api = FakeApi()
+    subject = write_service(api, "channel:team-1/channel-1")
+    result = await subject.react_to_channel_message(
+        "team-1",
+        "channel-1",
+        "200",
+        "1f525_fire",
+        confirm=True,
+        root_message_id="root-1",
+    )
+    assert result["reaction"] == "1f525_fire"
+    assert api.reactions == [("channel-1;messageid=root-1", "200", "1f525_fire", False)]

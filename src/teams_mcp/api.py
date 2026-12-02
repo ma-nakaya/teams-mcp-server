@@ -53,6 +53,46 @@ def format_message_html(content: str) -> str:
     return linked.replace("\n", "<br>")
 
 
+_REACTION_ALIASES = {
+    "like": "like",
+    "👍": "like",
+    "heart": "heart",
+    "❤️": "heart",
+    "❤": "heart",
+    "laugh": "laugh",
+    "😆": "laugh",
+    "surprised": "surprised",
+    "😮": "surprised",
+    "sad": "sad",
+    "😢": "sad",
+    "angry": "angry",
+    "😡": "angry",
+}
+# Non-standard reactions use the Teams emoji ID form: one or more hex unicode
+# segments followed by a name, e.g. "1f525_fire". A bare name such as "horse"
+# is not a valid ID and would render as a broken image, so it is rejected.
+_EMOJI_ID = re.compile(r"[0-9a-f]{4,6}(?:_[0-9a-f]{4,6})*_[a-z][a-z0-9]*")
+
+
+def resolve_reaction_key(reaction: str) -> str:
+    """Resolve a reaction name or emoji to the Teams emoji ID the API expects.
+
+    Accepts the standard reaction names (``like``, ``heart``, ``laugh``,
+    ``surprised``, ``sad``, ``angry``), their emoji characters, or an explicit
+    Teams emoji ID such as ``1f525_fire``.
+    """
+    cleaned = reaction.strip().replace("\ufe0f", "")
+    alias = _REACTION_ALIASES.get(cleaned) or _REACTION_ALIASES.get(cleaned.lower())
+    if alias is not None:
+        return alias
+    if _EMOJI_ID.fullmatch(cleaned):
+        return cleaned
+    raise ValueError(
+        "reaction must be a standard reaction name (like, heart, laugh, surprised, "
+        "sad, angry), its emoji, or a Teams emoji ID such as 1f525_fire"
+    )
+
+
 def _request_id(response: httpx.Response) -> str | None:
     for name in ("x-ms-request-id", "request-id", "x-request-id", "client-request-id"):
         value = response.headers.get(name)
@@ -429,6 +469,77 @@ class TeamsApi:
             f"{channel_id};messageid={root_message_id}" if root_message_id else channel_id
         )
         return await self.post_chat_message(conversation_id, content)
+
+    async def find_message(
+        self,
+        conversation_id: str,
+        message_id: str,
+        *,
+        max_pages: int = 20,
+    ) -> dict[str, Any] | None:
+        """Return the raw message with this ID, scanning newest pages first."""
+        async for page in self.message_pages(
+            conversation_id,
+            page_size=200,
+            max_pages=max_pages,
+        ):
+            for item in page:
+                if str(item.get("id") or "") == message_id:
+                    return item
+        return None
+
+    async def update_message(
+        self,
+        conversation_id: str,
+        message_id: str,
+        content: str,
+    ) -> object:
+        bundle = await self.auth.get_bundle()
+        encoded = quote(conversation_id, safe="")
+        encoded_id = quote(message_id, safe="")
+        return await self._json(
+            "PUT",
+            (f"{self._chat_base(bundle)}/users/ME/conversations/{encoded}/messages/{encoded_id}"),
+            "chat",
+            json_body={
+                "content": format_message_html(content),
+                "messagetype": "RichText/Html",
+                "contenttype": "text",
+                "skypeeditedid": message_id,
+                "imdisplayname": bundle.display_name,
+            },
+        )
+
+    async def delete_message(self, conversation_id: str, message_id: str) -> object:
+        bundle = await self.auth.get_bundle()
+        encoded = quote(conversation_id, safe="")
+        encoded_id = quote(message_id, safe="")
+        return await self._json(
+            "DELETE",
+            (f"{self._chat_base(bundle)}/users/ME/conversations/{encoded}/messages/{encoded_id}"),
+            "chat",
+        )
+
+    async def set_message_reaction(
+        self,
+        conversation_id: str,
+        message_id: str,
+        reaction_key: str,
+        *,
+        remove: bool = False,
+    ) -> object:
+        bundle = await self.auth.get_bundle()
+        encoded = quote(conversation_id, safe="")
+        encoded_id = quote(message_id, safe="")
+        return await self._json(
+            "DELETE" if remove else "PUT",
+            (
+                f"{self._chat_base(bundle)}/users/ME/conversations/{encoded}"
+                f"/messages/{encoded_id}/properties?name=emotions"
+            ),
+            "chat",
+            json_body={"emotions": {"key": reaction_key, "value": message_id}},
+        )
 
     async def transcript_vtt(self, url: str) -> str:
         response = await self._request("GET", url, "transcript")

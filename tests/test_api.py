@@ -7,7 +7,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from teams_mcp.api import TeamsApi, format_message_html
+from teams_mcp.api import TeamsApi, format_message_html, resolve_reaction_key
 from teams_mcp.config import Settings
 from teams_mcp.errors import ApiError
 from teams_mcp.models import CredentialBundle
@@ -223,3 +223,128 @@ def test_format_message_html_keeps_balanced_parentheses_in_url() -> None:
         format_message_html("[wiki](https://en.wikipedia.org/wiki/Function_(mathematics))")
         == '<a href="https://en.wikipedia.org/wiki/Function_(mathematics)">wiki</a>'
     )
+
+
+_MESSAGE_URL = (
+    "https://apac.ng.msg.teams.microsoft.com/v1/users/ME/conversations/"
+    "19%3Achat%40thread.v2/messages/1700000000000"
+)
+
+
+@pytest.mark.asyncio
+async def test_update_message_puts_edited_payload_with_skypeeditedid() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.headers["Authentication"] == "skypetoken=skype-secret"
+        assert str(request.url) == _MESSAGE_URL
+        assert json.loads(request.content) == {
+            "content": "直した<br>本文",
+            "messagetype": "RichText/Html",
+            "contenttype": "text",
+            "skypeeditedid": "1700000000000",
+            "imdisplayname": "Teams User",
+        }
+        return httpx.Response(200, json={"edittime": "2026-12-03T00:00:00.000Z"})
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        result = await api.update_message("19:chat@thread.v2", "1700000000000", "直した\n本文")
+    assert result == {"edittime": "2026-12-03T00:00:00.000Z"}
+
+
+@pytest.mark.asyncio
+async def test_delete_message_issues_delete_and_accepts_empty_response() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "DELETE"
+        assert request.headers["Authentication"] == "skypetoken=skype-secret"
+        assert str(request.url) == _MESSAGE_URL
+        return httpx.Response(204)
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        assert await api.delete_message("19:chat@thread.v2", "1700000000000") is None
+
+
+@pytest.mark.asyncio
+async def test_add_reaction_puts_emotions_property() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "PUT"
+        assert request.headers["Authentication"] == "skypetoken=skype-secret"
+        assert request.url.params["name"] == "emotions"
+        assert str(request.url).startswith(_MESSAGE_URL + "/properties?")
+        assert json.loads(request.content) == {
+            "emotions": {"key": "like", "value": "1700000000000"}
+        }
+        return httpx.Response(200)
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        assert await api.set_message_reaction("19:chat@thread.v2", "1700000000000", "like") is None
+
+
+@pytest.mark.asyncio
+async def test_remove_reaction_deletes_emotions_property_with_same_body() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "DELETE"
+        assert request.url.params["name"] == "emotions"
+        assert json.loads(request.content) == {
+            "emotions": {"key": "heart", "value": "1700000000000"}
+        }
+        return httpx.Response(200)
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        assert (
+            await api.set_message_reaction(
+                "19:chat@thread.v2", "1700000000000", "heart", remove=True
+            )
+            is None
+        )
+
+
+@pytest.mark.asyncio
+async def test_find_message_scans_following_pages() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        if "endTime" not in request.url.params:
+            return httpx.Response(
+                200,
+                json={
+                    "messages": [{"id": "1700000000001"}],
+                    "_metadata": {
+                        "backwardLink": (
+                            "/v1/users/ME/conversations/19%3Achat%40thread.v2/messages"
+                            "?startTime=1&endTime=1700000000001&pageSize=200"
+                        )
+                    },
+                },
+            )
+        return httpx.Response(200, json={"messages": [{"id": "1700000000000", "content": "x"}]})
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        found = await api.find_message("19:chat@thread.v2", "1700000000000")
+        missing = await api.find_message("19:chat@thread.v2", "1700000000999")
+    assert found == {"id": "1700000000000", "content": "x"}
+    assert missing is None
+
+
+def test_resolve_reaction_key_accepts_names_emoji_and_ids() -> None:
+    assert resolve_reaction_key("like") == "like"
+    assert resolve_reaction_key("Heart") == "heart"
+    assert resolve_reaction_key("👍") == "like"
+    assert resolve_reaction_key("❤️") == "heart"
+    assert resolve_reaction_key("😆") == "laugh"
+    assert resolve_reaction_key("1f525_fire") == "1f525_fire"
+
+
+def test_resolve_reaction_key_rejects_bare_names_and_empty() -> None:
+    with pytest.raises(ValueError, match="reaction must be"):
+        resolve_reaction_key("horse")
+    with pytest.raises(ValueError, match="reaction must be"):
+        resolve_reaction_key("  ")

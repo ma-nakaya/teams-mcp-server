@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from typing import Any, Literal
 
-from .api import TeamsApi
+from .api import TeamsApi, resolve_reaction_key
 from .auth import AuthManager
 from .config import Settings
 from .downloads import SharePointDownloader
 from .errors import TeamsMcpError
+from .file_api import _self_mri
 from .files import SelfFileSender
 from .models import Channel, Message, ReadState, Team, Thread
 from .parsers import (
@@ -40,6 +42,26 @@ def _thread_replies(raw: object, channel_id: str, root_message_id: str) -> list[
     ]
     replies.sort(key=_message_time)
     return replies
+
+
+_MRI_IN_TEXT = re.compile(
+    r"(?:8:)?orgid:([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+    re.IGNORECASE,
+)
+
+
+def _sender_mri(value: str | None) -> str | None:
+    """Extract the sender's normalized MRI from a raw ``from`` value.
+
+    Message payloads carry the sender as a URL ending in ``8:orgid:<uuid>``,
+    so unlike :func:`teams_mcp.file_api._normalize_mri` this searches inside
+    the string instead of matching it whole.
+    """
+    if not value:
+        return None
+    match = _MRI_IN_TEXT.search(value)
+    return f"8:orgid:{match.group(1).lower()}" if match else None
 
 
 def _read_state(value: object) -> ReadState:
@@ -568,5 +590,181 @@ class TeamsService:
             "target": target,
             "root_message_id": root_message_id,
             "content_sha256": authorized.content_sha256,
+            "response": response,
+        }
+
+    async def _verified_own_message(self, conversation_id: str, message_id: str) -> Message:
+        """Load a message and prove the signed-in user sent it and it is live.
+
+        The Chat Service also rejects edits and deletes of other people's
+        messages, but failing locally gives a stable error and avoids a
+        pointless write attempt.
+        """
+        raw = await self.api.find_message(conversation_id, message_id)
+        if raw is None:
+            raise TeamsMcpError(
+                "The target message was not found in this conversation.",
+                "message_not_found",
+            )
+        message = parse_message(raw, conversation_id)
+        bundle = await self.auth.get_bundle()
+        if _sender_mri(message.sender_id) != _self_mri(bundle):
+            raise TeamsMcpError(
+                "Only messages you sent yourself can be edited or deleted.",
+                "not_own_message",
+            )
+        if message.is_deleted:
+            raise TeamsMcpError(
+                "The target message has already been deleted.",
+                "message_deleted",
+            )
+        return message
+
+    @staticmethod
+    def _channel_conversation_id(channel_id: str, root_message_id: str | None) -> str:
+        return f"{channel_id};messageid={root_message_id}" if root_message_id else channel_id
+
+    async def edit_chat_message(
+        self, chat_id: str, message_id: str, content: str, *, confirm: bool
+    ) -> dict[str, object]:
+        target = f"chat:{chat_id}"
+        authorized = self.writes.authorize_edit(
+            target=target, message_id=message_id, content=content, confirm=confirm
+        )
+        await self._verified_own_message(chat_id, message_id)
+        response = await self.api.update_message(chat_id, message_id, authorized.content)
+        return {
+            "status": "edited",
+            "target": target,
+            "message_id": message_id,
+            "content_sha256": authorized.content_sha256,
+            "response": response,
+        }
+
+    async def delete_chat_message(
+        self, chat_id: str, message_id: str, *, confirm: bool
+    ) -> dict[str, object]:
+        target = f"chat:{chat_id}"
+        authorized = self.writes.authorize_delete(
+            target=target, message_id=message_id, confirm=confirm
+        )
+        await self._verified_own_message(chat_id, message_id)
+        response = await self.api.delete_message(chat_id, authorized.message_id)
+        return {
+            "status": "deleted",
+            "target": target,
+            "message_id": message_id,
+            "response": response,
+        }
+
+    async def edit_channel_message(
+        self,
+        team_id: str,
+        channel_id: str,
+        message_id: str,
+        content: str,
+        *,
+        confirm: bool,
+        root_message_id: str | None = None,
+    ) -> dict[str, object]:
+        target = f"channel:{team_id}/{channel_id}"
+        authorized = self.writes.authorize_edit(
+            target=target, message_id=message_id, content=content, confirm=confirm
+        )
+        conversation_id = self._channel_conversation_id(channel_id, root_message_id)
+        await self._verified_own_message(conversation_id, message_id)
+        response = await self.api.update_message(conversation_id, message_id, authorized.content)
+        return {
+            "status": "edited",
+            "target": target,
+            "message_id": message_id,
+            "root_message_id": root_message_id,
+            "content_sha256": authorized.content_sha256,
+            "response": response,
+        }
+
+    async def delete_channel_message(
+        self,
+        team_id: str,
+        channel_id: str,
+        message_id: str,
+        *,
+        confirm: bool,
+        root_message_id: str | None = None,
+    ) -> dict[str, object]:
+        target = f"channel:{team_id}/{channel_id}"
+        authorized = self.writes.authorize_delete(
+            target=target, message_id=message_id, confirm=confirm
+        )
+        conversation_id = self._channel_conversation_id(channel_id, root_message_id)
+        await self._verified_own_message(conversation_id, message_id)
+        response = await self.api.delete_message(conversation_id, authorized.message_id)
+        return {
+            "status": "deleted",
+            "target": target,
+            "message_id": message_id,
+            "root_message_id": root_message_id,
+            "response": response,
+        }
+
+    async def react_to_chat_message(
+        self,
+        chat_id: str,
+        message_id: str,
+        reaction: str,
+        *,
+        remove: bool = False,
+        confirm: bool,
+    ) -> dict[str, object]:
+        target = f"chat:{chat_id}"
+        reaction_key = resolve_reaction_key(reaction)
+        authorized = self.writes.authorize_reaction(
+            target=target,
+            message_id=message_id,
+            reaction_key=reaction_key,
+            remove=remove,
+            confirm=confirm,
+        )
+        response = await self.api.set_message_reaction(
+            chat_id, authorized.message_id, reaction_key, remove=remove
+        )
+        return {
+            "status": "reaction_removed" if remove else "reaction_added",
+            "target": target,
+            "message_id": message_id,
+            "reaction": reaction_key,
+            "response": response,
+        }
+
+    async def react_to_channel_message(
+        self,
+        team_id: str,
+        channel_id: str,
+        message_id: str,
+        reaction: str,
+        *,
+        remove: bool = False,
+        confirm: bool,
+        root_message_id: str | None = None,
+    ) -> dict[str, object]:
+        target = f"channel:{team_id}/{channel_id}"
+        reaction_key = resolve_reaction_key(reaction)
+        authorized = self.writes.authorize_reaction(
+            target=target,
+            message_id=message_id,
+            reaction_key=reaction_key,
+            remove=remove,
+            confirm=confirm,
+        )
+        conversation_id = self._channel_conversation_id(channel_id, root_message_id)
+        response = await self.api.set_message_reaction(
+            conversation_id, authorized.message_id, reaction_key, remove=remove
+        )
+        return {
+            "status": "reaction_removed" if remove else "reaction_added",
+            "target": target,
+            "message_id": message_id,
+            "root_message_id": root_message_id,
+            "reaction": reaction_key,
             "response": response,
         }
