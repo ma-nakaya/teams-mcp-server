@@ -216,3 +216,10 @@ def test_format_message_html_escapes_markup_outside_links() -> None:
 
 def test_format_message_html_leaves_non_url_brackets_alone() -> None:
     assert format_message_html("[注] 相対リンク (docs/page)") == "[注] 相対リンク (docs/page)"
+
+
+def test_format_message_html_keeps_balanced_parentheses_in_url() -> None:
+    assert (
+        format_message_html("[wiki](https://en.wikipedia.org/wiki/Function_(mathematics))")
+        == '<a href="https://en.wikipedia.org/wiki/Function_(mathematics)">wiki</a>'
+    )

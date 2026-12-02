@@ -35,7 +35,7 @@ def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
     return any(host == suffix.removeprefix(".") or host.endswith(suffix) for suffix in suffixes)
 
 
-_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://(?:[^\s()]|\([^\s()]*\))+)\)")
 
 
 def format_message_html(content: str) -> str:
