@@ -17,6 +17,9 @@
 | conversation一覧 | `{region}.ng.msg.teams.microsoft.com/v1/users/ME/conversations` | `Authentication: skypetoken=...` | fossteams、現行fork、Teams bundleで相互確認 |
 | chat messages | `.../conversations/{id}/messages` | 同上 | 同上 |
 | chat send | `.../conversations/{id}/messages` POST | 同上 | 現行MIT forkで相互確認 |
+| メッセージ編集 | `.../conversations/{id}/messages/{messageId}` PUT（本文に `skypeeditedid` = messageId） | 同上 | 公開実装 teams-api が実地検証。本実装は wire-format の単体テストまでで、実機確認はデプロイ後に自分用チャット `48:notes` で行う |
+| メッセージ削除 | `.../conversations/{id}/messages/{messageId}` DELETE | 同上 | 同上。サーバー側は soft delete（`deletetime` が付く） |
+| リアクション付け外し | `.../conversations/{id}/messages/{messageId}/properties?name=emotions` PUT / DELETE（本文 `{"emotions": {"key": <絵文字ID>, "value": <messageId>}}`） | 同上 | 同上。標準リアクションの key は `like`、`heart`、`laugh`、`surprised`、`sad`、`angry`。それ以外は `1f525_fire` 形式の絵文字 ID |
 | CSA用Bearer | `login.microsoftonline.com/{tenant}/oauth2/v2.0/token` | refresh token、scope=`https://chatsvcagg.teams.microsoft.com/.default` | 実アカウントで検証 |
 | team/channel snapshot | `teams.microsoft.com/api/csa/api/v1/teams/users/me` | chatsvcagg audienceのBearer | 実アカウントで検証 |
 | 自分のchat/channel既読状態 | CSA snapshotの`isRead` / `isMessageRead` / `isImportantMessageRead` | 同上 | 実アカウントで全recordのfieldを確認 |

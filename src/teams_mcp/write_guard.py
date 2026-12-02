@@ -22,11 +22,17 @@ class AuthorizedReadStateWrite:
     target: str
 
 
+@dataclass(frozen=True, slots=True)
+class AuthorizedMessageAction:
+    target: str
+    message_id: str
+
+
 class WriteGuard:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
 
-    def authorize(self, *, target: str, content: str, confirm: bool) -> AuthorizedWrite:
+    def _gate(self, target: str, confirm: bool) -> None:
         if not self.settings.writes_enabled:
             raise WriteRejectedError(
                 "Writes are disabled. Set TEAMS_WRITES_ENABLED=true after reviewing the target.",
@@ -42,6 +48,9 @@ class WriteGuard:
                 "This write requires confirm=true on the individual MCP call.",
                 "confirmation_required",
             )
+
+    @staticmethod
+    def _validate_content(content: str) -> tuple[str, str]:
         normalized = content.strip()
         if not normalized:
             raise WriteRejectedError("Message content cannot be empty.", "content_empty")
@@ -49,7 +58,11 @@ class WriteGuard:
             raise WriteRejectedError(
                 "Message content exceeds 4,000 characters.", "content_too_long"
             )
-        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+        return normalized, hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+    def authorize(self, *, target: str, content: str, confirm: bool) -> AuthorizedWrite:
+        self._gate(target, confirm)
+        normalized, digest = self._validate_content(content)
         logger.info(
             "teams_write_authorized target=%s length=%d sha256=%s",
             target,
@@ -57,6 +70,50 @@ class WriteGuard:
             digest,
         )
         return AuthorizedWrite(target=target, content=normalized, content_sha256=digest)
+
+    def authorize_edit(
+        self, *, target: str, message_id: str, content: str, confirm: bool
+    ) -> AuthorizedWrite:
+        self._gate(target, confirm)
+        normalized, digest = self._validate_content(content)
+        logger.info(
+            "teams_write_authorized target=%s message_id=%s action=edit length=%d sha256=%s",
+            target,
+            message_id,
+            len(normalized),
+            digest,
+        )
+        return AuthorizedWrite(target=target, content=normalized, content_sha256=digest)
+
+    def authorize_delete(
+        self, *, target: str, message_id: str, confirm: bool
+    ) -> AuthorizedMessageAction:
+        self._gate(target, confirm)
+        logger.info(
+            "teams_write_authorized target=%s message_id=%s action=delete",
+            target,
+            message_id,
+        )
+        return AuthorizedMessageAction(target=target, message_id=message_id)
+
+    def authorize_reaction(
+        self,
+        *,
+        target: str,
+        message_id: str,
+        reaction_key: str,
+        remove: bool,
+        confirm: bool,
+    ) -> AuthorizedMessageAction:
+        self._gate(target, confirm)
+        logger.info(
+            "teams_write_authorized target=%s message_id=%s action=%s reaction=%s",
+            target,
+            message_id,
+            "remove_reaction" if remove else "add_reaction",
+            reaction_key,
+        )
+        return AuthorizedMessageAction(target=target, message_id=message_id)
 
 
 class ReadStateWriteGuard:

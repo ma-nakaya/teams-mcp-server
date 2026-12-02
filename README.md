@@ -104,7 +104,21 @@ $env:TEAMS_WRITE_ALLOWLIST = "chat:19:example@thread.v2,channel:team-id/channel-
 uv run teams-mcp-server
 ```
 
-対象ツールは `send_chat_message`、`send_channel_post`、`reply_channel_thread`、`send_chat_file` です。テキスト送信の監査ログには宛先、文字数、SHA-256 だけを記録し、本文やトークンは記録しません。送信メッセージへマーカーは付けません。本文は HTML エスケープしたうえで、改行を `<br>` に、Markdown リンク `[text](url)` を `<a>` に変換して RichText/Html として送信します。添付の説明はファイル名そのままです。
+対象ツールは `send_chat_message`、`send_channel_post`、`reply_channel_thread`、`send_chat_file` と、送信済みメッセージの変更系（次項）です。テキスト送信の監査ログには宛先、文字数、SHA-256 だけを記録し、本文やトークンは記録しません。送信メッセージへマーカーは付けません。本文は HTML エスケープしたうえで、改行を `<br>` に、Markdown リンク `[text](url)` を `<a>` に変換して RichText/Html として送信します。添付の説明はファイル名そのままです。
+
+### 送信済みメッセージの編集・削除・リアクション
+
+送信と同じ 3 条件（書き込み有効化、宛先の完全一致許可、`confirm=true`）で、自分の送信済みメッセージを変更できます。
+
+| ツール | 用途 |
+| --- | --- |
+| `edit_chat_message` / `edit_channel_message` | 自分のメッセージの本文を書き換える。本文は送信時と同じ形式に整形される |
+| `delete_chat_message` / `delete_channel_message` | 自分のメッセージを削除する。**削除は取り消せない** |
+| `react_to_chat_message` / `react_to_channel_message` | 任意のメッセージへ自分のリアクションを付ける／外す（`remove=true`） |
+
+- 編集・削除は、対象が自分の送信したメッセージであることをクライアント側でも確認してから実行します。他人のメッセージや削除済みのメッセージはエラーになります。チャネルの返信を対象にする場合は `root_message_id` に親投稿の ID を渡します。
+- リアクションは標準名（`like`、`heart`、`laugh`、`surprised`、`sad`、`angry`）、その絵文字、または Teams の絵文字 ID（例: `1f525_fire`）で指定します。
+- 監査ログには宛先、対象メッセージ ID、操作種別だけを記録し、本文やトークンは記録しません（編集時は文字数と SHA-256 も記録）。
 
 ### 既読化
 
