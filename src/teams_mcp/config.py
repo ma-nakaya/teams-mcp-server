@@ -88,9 +88,6 @@ class Settings:
     read_state_allowlist: frozenset[str] = field(
         default_factory=lambda: _csv_env("TEAMS_READ_STATE_ALLOWLIST")
     )
-    agent_marker: str = field(
-        default_factory=lambda: os.getenv("TEAMS_AGENT_MARKER", "[MCP]").strip()
-    )
     request_timeout_seconds: int = field(
         default_factory=lambda: _int_env("TEAMS_REQUEST_TIMEOUT_SECONDS", 30)
     )

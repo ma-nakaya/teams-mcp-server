@@ -7,7 +7,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from teams_mcp.api import TeamsApi
+from teams_mcp.api import TeamsApi, format_message_html
 from teams_mcp.config import Settings
 from teams_mcp.errors import ApiError
 from teams_mcp.models import CredentialBundle
@@ -190,3 +190,36 @@ async def test_transcript_redirect_drops_token_for_blob_storage() -> None:
         assert await api.transcript_vtt("https://api.asm.skype.com/v1/t") == "WEBVTT"
     assert requests[0].headers["Authorization"] == "skype_token skype-secret"
     assert "Authorization" not in requests[1].headers
+
+
+def test_format_message_html_converts_newlines_to_br() -> None:
+    assert format_message_html("1行目\n2行目") == "1行目<br>2行目"
+    assert format_message_html("a\r\nb\rc") == "a<br>b<br>c"
+
+
+def test_format_message_html_converts_markdown_link() -> None:
+    assert (
+        format_message_html("詳細は [ドキュメント](https://example.com/doc) を参照")
+        == '詳細は <a href="https://example.com/doc">ドキュメント</a> を参照'
+    )
+
+
+def test_format_message_html_escapes_markup_outside_links() -> None:
+    assert (
+        format_message_html("<script>alert(1)</script>") == "&lt;script&gt;alert(1)&lt;/script&gt;"
+    )
+    assert (
+        format_message_html("[a<b](https://example.com/?x=1&y=2)")
+        == '<a href="https://example.com/?x=1&amp;y=2">a&lt;b</a>'
+    )
+
+
+def test_format_message_html_leaves_non_url_brackets_alone() -> None:
+    assert format_message_html("[注] 相対リンク (docs/page)") == "[注] 相対リンク (docs/page)"
+
+
+def test_format_message_html_keeps_balanced_parentheses_in_url() -> None:
+    assert (
+        format_message_html("[wiki](https://en.wikipedia.org/wiki/Function_(mathematics))")
+        == '<a href="https://en.wikipedia.org/wiki/Function_(mathematics)">wiki</a>'
+    )

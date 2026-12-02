@@ -8,7 +8,7 @@ from teams_mcp.write_guard import ReadStateWriteGuard, WriteGuard
 
 
 def settings(*, enabled: bool, allowlist: frozenset[str]) -> Settings:
-    return Settings(writes_enabled=enabled, write_allowlist=allowlist, agent_marker="[BOT]")
+    return Settings(writes_enabled=enabled, write_allowlist=allowlist)
 
 
 def test_writes_are_disabled_by_default() -> None:
@@ -29,10 +29,10 @@ def test_each_write_requires_confirmation() -> None:
         guard.authorize(target="chat:abc", content="hello", confirm=False)
 
 
-def test_authorized_write_gets_marker_and_digest() -> None:
+def test_authorized_write_has_no_marker_and_digest() -> None:
     guard = WriteGuard(settings(enabled=True, allowlist=frozenset({"chat:abc"})))
     result = guard.authorize(target="chat:abc", content=" hello ", confirm=True)
-    assert result.content == "[BOT] hello"
+    assert result.content == "hello"
     assert len(result.content_sha256) == 64
 
 

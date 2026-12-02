@@ -56,7 +56,7 @@ An explicit `through_message_id` must be a decimal identifier of at most 32 digi
 | `reply_channel_thread` | `team_id`, `channel_id`, `root_message_id`, non-empty `content` up to 4,000 characters after trimming; `confirm`: default false | Enable writes, allowlist the exact channel target, and pass `confirm: true`. |
 | `send_chat_file` | `chat_id`: `48:notes` only; `file_path`: absolute regular local PDF path; `request_id`: UUID; `confirm`: default false | Enable writes, allowlist exactly `chat:48:notes`, and pass `confirm: true`. See file limits and reconciliation below. |
 
-Text-send tools are non-idempotent. After a timeout or ambiguous response, read the destination before any retry. All sends require `TEAMS_WRITES_ENABLED=true`, an exact target in `TEAMS_WRITE_ALLOWLIST`, and individual confirmation. Writes are disabled by default. The configured `TEAMS_AGENT_MARKER` applies to text and attachment descriptions; its default is `[MCP]`.
+Text-send tools are non-idempotent. After a timeout or ambiguous response, read the destination before any retry. All sends require `TEAMS_WRITES_ENABLED=true`, an exact target in `TEAMS_WRITE_ALLOWLIST`, and individual confirmation. Writes are disabled by default. No agent marker is prepended to text sends or attachment descriptions. Text bodies are HTML-escaped, then Markdown links become anchors and newlines become `<br>` before delivery as RichText/Html.
 
 ## Experimental self-chat PDF attachments
 
