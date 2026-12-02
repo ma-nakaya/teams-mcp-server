@@ -477,12 +477,28 @@ class TeamsApi:
         *,
         max_pages: int = 20,
     ) -> dict[str, Any] | None:
-        """Return the raw message with this ID, scanning newest pages first."""
-        async for page in self.message_pages(
-            conversation_id,
-            page_size=200,
-            max_pages=max_pages,
-        ):
+        """Return the raw message with this ID, or None when it does not exist.
+
+        Chat Service message IDs are the message's arrival time in
+        milliseconds, so a numeric ID anchors a history window ending at that
+        timestamp: the target is the newest message in the window and is found
+        directly, however old it is. Non-numeric IDs fall back to a bounded
+        scan of the newest pages.
+        """
+        if message_id.isascii() and message_id.isdigit():
+            pages = self.message_pages(
+                conversation_id,
+                page_size=200,
+                max_pages=3,
+                before_ms=int(message_id) + 1,
+            )
+        else:
+            pages = self.message_pages(
+                conversation_id,
+                page_size=200,
+                max_pages=max_pages,
+            )
+        async for page in pages:
             for item in page:
                 if str(item.get("id") or "") == message_id:
                     return item

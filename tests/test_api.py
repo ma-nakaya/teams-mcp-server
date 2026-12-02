@@ -307,7 +307,43 @@ async def test_remove_reaction_deletes_emotions_property_with_same_body() -> Non
 
 
 @pytest.mark.asyncio
-async def test_find_message_scans_following_pages() -> None:
+async def test_find_message_uses_window_anchored_at_message_timestamp() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.method == "GET"
+        # The window ends just after the target's own arrival timestamp, so
+        # the target is on the first page however old the message is.
+        assert request.url.params["endTime"] == "1700000000001"
+        return httpx.Response(
+            200,
+            json={
+                "messages": [
+                    {"id": "1699999999999"},
+                    {"id": "1700000000000", "content": "x"},
+                ]
+            },
+        )
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        found = await api.find_message("19:chat@thread.v2", "1700000000000")
+    assert found == {"id": "1700000000000", "content": "x"}
+
+
+@pytest.mark.asyncio
+async def test_find_message_returns_none_when_window_has_no_match() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["endTime"] == "1700000000001"
+        return httpx.Response(200, json={"messages": [{"id": "1699999999999"}]})
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        assert await api.find_message("19:chat@thread.v2", "1700000000000") is None
+
+
+@pytest.mark.asyncio
+async def test_find_message_falls_back_to_recent_scan_for_non_numeric_ids() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         if "endTime" not in request.url.params:
@@ -323,15 +359,13 @@ async def test_find_message_scans_following_pages() -> None:
                     },
                 },
             )
-        return httpx.Response(200, json={"messages": [{"id": "1700000000000", "content": "x"}]})
+        return httpx.Response(200, json={"messages": [{"id": "abc123", "content": "x"}]})
 
     auth = FakeAuth()
     async with client(handler) as http:
         api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
-        found = await api.find_message("19:chat@thread.v2", "1700000000000")
-        missing = await api.find_message("19:chat@thread.v2", "1700000000999")
-    assert found == {"id": "1700000000000", "content": "x"}
-    assert missing is None
+        found = await api.find_message("19:chat@thread.v2", "abc123")
+    assert found == {"id": "abc123", "content": "x"}
 
 
 def test_resolve_reaction_key_accepts_names_emoji_and_ids() -> None:
