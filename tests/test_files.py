@@ -132,7 +132,6 @@ def allowed_settings() -> Settings:
         write_allowlist=frozenset({f"chat:{SELF_CHAT}"}),
         read_state_writes_enabled=False,
         read_state_allowlist=frozenset(),
-        agent_marker="",
     )
 
 
@@ -416,14 +415,12 @@ async def test_success_requires_permissions_bytes_and_exact_attachment_filename(
     assert receipt["phase"] == "verified"
 
 
-@pytest.mark.parametrize("marker", ["", "[CUSTOM]"])
-async def test_caption_uses_configured_marker_without_inventing_one(
-    harness: SimpleNamespace, sample_pdf: Path, allowed_settings: Settings, marker: str
+async def test_caption_is_filename_without_marker(
+    harness: SimpleNamespace, sample_pdf: Path
 ) -> None:
-    harness.sender.settings = replace(allowed_settings, agent_marker=marker)
     await harness.sender.send(SELF_CHAT, str(sample_pdf), harness.request_id, confirm=True)
     post_args = next(args for name, args in harness.files.calls if name == "post")
-    assert post_args[-1] == (f"{marker} {sample_pdf.name}" if marker else sample_pdf.name)
+    assert post_args[-1] == sample_pdf.name
 
 
 async def test_receipt_uuid_reuse_verifies_without_create_upload_or_post(

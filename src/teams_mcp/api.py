@@ -35,6 +35,24 @@ def _host_matches(host: str, suffixes: tuple[str, ...]) -> bool:
     return any(host == suffix.removeprefix(".") or host.endswith(suffix) for suffix in suffixes)
 
 
+_MARKDOWN_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
+
+
+def format_message_html(content: str) -> str:
+    """Render plain text as Teams RichText/Html.
+
+    The whole body is HTML-escaped first so message text can never inject
+    markup; then Markdown links become anchors and newlines become <br>.
+    URLs are matched after escaping, so an ``&`` in a URL stays ``&amp;``,
+    which is the correct form inside an href attribute.
+    """
+    escaped = escape(content.replace("\r\n", "\n").replace("\r", "\n"))
+    linked = _MARKDOWN_LINK.sub(
+        lambda match: f'<a href="{match.group(2)}">{match.group(1)}</a>', escaped
+    )
+    return linked.replace("\n", "<br>")
+
+
 def _request_id(response: httpx.Response) -> str | None:
     for name in ("x-ms-request-id", "request-id", "x-request-id", "client-request-id"):
         value = response.headers.get(name)
@@ -389,7 +407,7 @@ class TeamsApi:
             f"{self._chat_base(bundle)}/users/ME/conversations/{encoded}/messages",
             "chat",
             json_body={
-                "content": escape(content),
+                "content": format_message_html(content),
                 "messagetype": "RichText/Html",
                 "contenttype": "text",
                 "clientmessageid": now_ms,

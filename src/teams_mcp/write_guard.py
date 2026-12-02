@@ -49,15 +49,14 @@ class WriteGuard:
             raise WriteRejectedError(
                 "Message content exceeds 4,000 characters.", "content_too_long"
             )
-        marker = self.settings.agent_marker
-        marked = (
-            f"{marker} {normalized}" if marker and not normalized.startswith(marker) else normalized
-        )
-        digest = hashlib.sha256(marked.encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         logger.info(
-            "teams_write_authorized target=%s length=%d sha256=%s", target, len(marked), digest
+            "teams_write_authorized target=%s length=%d sha256=%s",
+            target,
+            len(normalized),
+            digest,
         )
-        return AuthorizedWrite(target=target, content=marked, content_sha256=digest)
+        return AuthorizedWrite(target=target, content=normalized, content_sha256=digest)
 
 
 class ReadStateWriteGuard:

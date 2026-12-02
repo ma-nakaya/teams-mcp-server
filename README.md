@@ -101,11 +101,10 @@ AI リキャップと文字起こしは別物として扱います。現在検�
 ```powershell
 $env:TEAMS_WRITES_ENABLED = "true"
 $env:TEAMS_WRITE_ALLOWLIST = "chat:19:example@thread.v2,channel:team-id/channel-id"
-$env:TEAMS_AGENT_MARKER = "[MCP]"
 uv run teams-mcp-server
 ```
 
-対象ツールは `send_chat_message`、`send_channel_post`、`reply_channel_thread`、`send_chat_file` です。テキスト送信の監査ログには宛先、文字数、SHA-256 だけを記録し、本文やトークンは記録しません。`TEAMS_AGENT_MARKER` の既定値は `[MCP]` で、添付の説明にも設定済みのマーカーを適用します。
+対象ツールは `send_chat_message`、`send_channel_post`、`reply_channel_thread`、`send_chat_file` です。テキスト送信の監査ログには宛先、文字数、SHA-256 だけを記録し、本文やトークンは記録しません。送信メッセージへマーカーは付けません。本文は HTML エスケープしたうえで、改行を `<br>` に、Markdown リンク `[text](url)` を `<a>` に変換して RichText/Html として送信します。添付の説明はファイル名そのままです。
 
 ### 既読化
 
@@ -138,7 +137,6 @@ uv run teams-mcp-server
 | `TEAMS_WRITE_ALLOWLIST` | 空 | 送信を許可する宛先（カンマ区切り、完全一致） |
 | `TEAMS_READ_STATE_WRITES_ENABLED` | `false` | 既読化ツールの有効化 |
 | `TEAMS_READ_STATE_ALLOWLIST` | 空 | 既読化を許可する宛先（カンマ区切り、完全一致） |
-| `TEAMS_AGENT_MARKER` | `[MCP]` | 送信メッセージへ付けるマーカー |
 | `TEAMS_REQUEST_TIMEOUT_SECONDS` | `30` | リクエストのタイムアウト（秒、正の値） |
 | `TEAMS_MAX_RESPONSE_BYTES` | `10000000` | 応答サイズ上限（1024 以上） |
 | `TEAMS_DOWNLOAD_DIR` | `ダウンロード\teams-mcp` | `download_attachment` の保存先 |
