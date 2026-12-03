@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import time
 from typing import Any
 
+import httpx
 import pytest
 
+from teams_mcp.api import TeamsApi
 from teams_mcp.config import Settings
 from teams_mcp.errors import TeamsMcpError, WriteRejectedError
 from teams_mcp.models import CredentialBundle
@@ -504,6 +507,95 @@ async def test_message_writes_require_allowlist_and_confirmation() -> None:
         await subject.edit_chat_message("19:other", "100", "fixed", confirm=True)
     assert api.updates == []
     assert api.deletes == []
+
+
+class _LiveAuth:
+    """Auth double usable by both TeamsApi and TeamsService."""
+
+    settings = Settings()
+
+    def __init__(self) -> None:
+        self.bundle = CredentialBundle(
+            refresh_token="refresh",
+            client_id="client",
+            tenant_id="tenant",
+            skype_token=_synthetic_token(),
+            skype_expires_at=time.time() + 3600,
+            region="apac",
+        )
+
+    async def get_bundle(self) -> CredentialBundle:
+        return self.bundle
+
+    async def refresh(
+        self, known_bundle: CredentialBundle | None = None, *, force: bool = False
+    ) -> CredentialBundle:
+        del known_bundle, force
+        return self.bundle
+
+    async def get_csa_token(self, *, force: bool = False) -> str:
+        del force
+        return "csa-secret"
+
+    async def get_substrate_token(self, *, force: bool = False) -> str:
+        del force
+        return "substrate-secret"
+
+
+class _ChatServiceStore:
+    """In-memory model of the Chat Service behind the edit-then-delete bug.
+
+    Updating a message moves its index time in the time-ranged listing, so
+    the window ending at its arrival time stops returning it, while the
+    unfiltered listing keeps returning it — the behaviour observed on a
+    real account, where deleting an edited message reported
+    message_not_found.
+    """
+
+    EDIT_SHIFT_MS = 60_000
+
+    def __init__(self, raw: dict[str, Any]) -> None:
+        self.raw = raw
+        self.indexed_ms = int(str(raw["id"]))
+        self.deleted = False
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        message_match = re.search(r"/messages/(\d+)$", path)
+        if request.method == "GET" and path.endswith("/messages"):
+            params = request.url.params
+            if "startTime" in params or "endTime" in params:
+                start = int(params.get("startTime", "0"))
+                end = int(params.get("endTime", "99999999999999"))
+                visible = [self.raw] if start <= self.indexed_ms < end else []
+            else:
+                visible = [self.raw]
+            return httpx.Response(200, json={"messages": visible})
+        if request.method == "PUT" and message_match:
+            body = json.loads(request.content)
+            self.raw = {**self.raw, "content": body["content"]}
+            self.indexed_ms += self.EDIT_SHIFT_MS
+            return httpx.Response(200, json={})
+        if request.method == "DELETE" and message_match:
+            self.deleted = True
+            return httpx.Response(200, json={})
+        return httpx.Response(404)
+
+
+@pytest.mark.asyncio
+async def test_edit_then_delete_with_real_api_listing() -> None:
+    message_id = "1700000000000"
+    store = _ChatServiceStore(_raw_message(message_id, SELF_UUID))
+    auth = _LiveAuth()
+    transport = httpx.MockTransport(store.handler)
+    async with httpx.AsyncClient(transport=transport) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        subject = TeamsService(auth, api, write_settings("chat:48:notes"))  # type: ignore[arg-type]
+        edited = await subject.edit_chat_message("48:notes", message_id, "edited", confirm=True)
+        assert edited["status"] == "edited"
+        deleted = await subject.delete_chat_message("48:notes", message_id, confirm=True)
+        assert deleted["status"] == "deleted"
+    assert store.deleted
 
 
 @pytest.mark.asyncio

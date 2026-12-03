@@ -332,14 +332,84 @@ async def test_find_message_uses_window_anchored_at_message_timestamp() -> None:
 
 @pytest.mark.asyncio
 async def test_find_message_returns_none_when_window_has_no_match() -> None:
+    requests: list[httpx.Request] = []
+
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.params["endTime"] == "1700000000001"
+        requests.append(request)
         return httpx.Response(200, json={"messages": [{"id": "1699999999999"}]})
 
     auth = FakeAuth()
     async with client(handler) as http:
         api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
         assert await api.find_message("19:chat@thread.v2", "1700000000000") is None
+    # The arrival-anchored window is tried first; the wider fallbacks only
+    # run after it misses, and none of them may invent a match.
+    assert requests[0].url.params["endTime"] == "1700000000001"
+    assert len(requests) > 1
+
+
+class _RangedListing:
+    """Model of the Chat Service message listing used by find_message tests.
+
+    The time-ranged listing is keyed on a per-message index time that moves
+    when the message is updated after sending, while the unfiltered listing
+    always returns every message. ``indexed_ms`` stands in for that index
+    time; the payloads themselves carry no trace of it.
+    """
+
+    def __init__(self) -> None:
+        self.entries: list[tuple[int, dict[str, object]]] = []
+        self.requests: list[httpx.Request] = []
+
+    def add(self, indexed_ms: int, raw: dict[str, object]) -> None:
+        self.entries.append((indexed_ms, raw))
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        params = request.url.params
+        if "startTime" in params or "endTime" in params:
+            start = int(params.get("startTime", "0"))
+            end = int(params.get("endTime", "99999999999999"))
+            visible = [raw for ms, raw in self.entries if start <= ms < end]
+        else:
+            visible = [raw for _, raw in self.entries]
+        visible.sort(key=lambda raw: str(raw["id"]), reverse=True)
+        return httpx.Response(200, json={"messages": visible})
+
+
+@pytest.mark.asyncio
+async def test_find_message_finds_message_moved_out_of_arrival_window() -> None:
+    # The target was sent at 1700000000000 and later updated, which moved
+    # its index time to 1700000500000: the window ending at its arrival no
+    # longer contains it, but the forward window from its arrival does.
+    listing = _RangedListing()
+    listing.add(1699999999999, {"id": "1699999999999"})
+    listing.add(1700000500000, {"id": "1700000000000", "content": "edited"})
+
+    auth = FakeAuth()
+    async with client(listing.handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        found = await api.find_message("19:chat@thread.v2", "1700000000000")
+    assert found == {"id": "1700000000000", "content": "edited"}
+    starts = [r.url.params.get("startTime") for r in listing.requests]
+    assert "1700000000000" in starts
+
+
+@pytest.mark.asyncio
+async def test_find_message_falls_back_to_unfiltered_scan() -> None:
+    # A message missing from the time-ranged listing entirely must still be
+    # found through the unfiltered listing, where it remains visible.
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        if "startTime" in params or "endTime" in params:
+            return httpx.Response(200, json={"messages": []})
+        return httpx.Response(200, json={"messages": [{"id": "1700000000000", "content": "x"}]})
+
+    auth = FakeAuth()
+    async with client(handler) as http:
+        api = TeamsApi(auth, http=http)  # type: ignore[arg-type]
+        found = await api.find_message("19:chat@thread.v2", "1700000000000")
+    assert found == {"id": "1700000000000", "content": "x"}
 
 
 @pytest.mark.asyncio

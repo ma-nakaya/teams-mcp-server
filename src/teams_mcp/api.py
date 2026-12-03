@@ -330,20 +330,22 @@ class TeamsApi:
         page_size: int = 100,
         max_pages: int = 1,
         before_ms: int | None = None,
+        start_ms: int | None = None,
     ) -> AsyncIterator[list[dict[str, Any]]]:
         bundle = await self.auth.get_bundle()
         encoded = quote(conversation_id, safe="")
         size = min(max(page_size, 1), 200)
-        if before_ms is None:
+        if before_ms is None and start_ms is None:
             url = (
                 f"{self._chat_base(bundle)}/users/ME/conversations/"
                 f"{encoded}/messages?pageSize={size}"
             )
         else:
-            url = (
-                f"{self._chat_base(bundle)}/users/ME/conversations/{encoded}/messages"
-                f"?startTime=1&endTime={max(before_ms, 1)}&pageSize={size}"
-            )
+            start = max(start_ms, 1) if start_ms is not None else 1
+            query = f"startTime={start}&pageSize={size}"
+            if before_ms is not None:
+                query = f"startTime={start}&endTime={max(before_ms, 1)}&pageSize={size}"
+            url = f"{self._chat_base(bundle)}/users/ME/conversations/{encoded}/messages?{query}"
         seen: set[str] = set()
         for _ in range(min(max(max_pages, 1), 20)):
             if url in seen:
@@ -470,6 +472,17 @@ class TeamsApi:
         )
         return await self.post_chat_message(conversation_id, content)
 
+    async def _scan_pages(
+        self,
+        pages: AsyncIterator[list[dict[str, Any]]],
+        message_id: str,
+    ) -> dict[str, Any] | None:
+        async for page in pages:
+            for item in page:
+                if str(item.get("id") or "") == message_id:
+                    return item
+        return None
+
     async def find_message(
         self,
         conversation_id: str,
@@ -482,27 +495,55 @@ class TeamsApi:
         Chat Service message IDs are the message's arrival time in
         milliseconds, so a numeric ID anchors a history window ending at that
         timestamp: the target is the newest message in the window and is found
-        directly, however old it is. Non-numeric IDs fall back to a bounded
-        scan of the newest pages.
+        directly, however old it is.
+
+        That window alone is not reliable: once a message has been updated
+        after it was sent (an edit, for example), the time-ranged listing no
+        longer returns it in the window ending at its arrival time, even
+        though the message is still there and still appears in the unfiltered
+        listing. (Observed on a real account both for an edited message and
+        for one long unedited message; in both cases the window held far
+        fewer messages than one page, so paging depth was not the cause.)
+        A numeric ID therefore falls back to a forward window covering every
+        position the message could have moved to — from its arrival until
+        now — and finally to a bounded scan of the unfiltered listing, the
+        same view the read paths use. Non-numeric IDs use that scan directly.
         """
         if message_id.isascii() and message_id.isdigit():
-            pages = self.message_pages(
-                conversation_id,
-                page_size=200,
-                max_pages=3,
-                before_ms=int(message_id) + 1,
+            arrival_ms = int(message_id)
+            found = await self._scan_pages(
+                self.message_pages(
+                    conversation_id,
+                    page_size=200,
+                    max_pages=3,
+                    before_ms=arrival_ms + 1,
+                ),
+                message_id,
             )
-        else:
-            pages = self.message_pages(
+            if found is not None:
+                return found
+            now_ms = int(time.time() * 1000)
+            if now_ms > arrival_ms:
+                found = await self._scan_pages(
+                    self.message_pages(
+                        conversation_id,
+                        page_size=200,
+                        max_pages=max_pages,
+                        start_ms=arrival_ms,
+                        before_ms=now_ms + 1,
+                    ),
+                    message_id,
+                )
+                if found is not None:
+                    return found
+        return await self._scan_pages(
+            self.message_pages(
                 conversation_id,
                 page_size=200,
                 max_pages=max_pages,
-            )
-        async for page in pages:
-            for item in page:
-                if str(item.get("id") or "") == message_id:
-                    return item
-        return None
+            ),
+            message_id,
+        )
 
     async def update_message(
         self,
